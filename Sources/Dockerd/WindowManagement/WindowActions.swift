@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import Carbon
 import DockerdCore
 import os
 
@@ -18,6 +19,7 @@ final class WindowActions {
         }
         let app = NSRunningApplication(processIdentifier: window.pid)
         if app?.isHidden == true { app?.unhide() }
+        let claimed = claimActivationIfSecureInput()
         if element.bool(kAXMinimizedAttribute) == true {
             element.set(kAXMinimizedAttribute, false)
         }
@@ -25,7 +27,7 @@ final class WindowActions {
         let raise = element.perform(kAXRaiseAction)
         let frontmost = tracker.appElement(window.pid).set(kAXFrontmostAttribute, true)
         logger.notice("activate window pid=\(window.pid, privacy: .public) app=\(window.bundleID ?? "?", privacy: .public) main=\(main.rawValue, privacy: .public) raise=\(raise.rawValue, privacy: .public) frontmost=\(frontmost.rawValue, privacy: .public)")
-        if frontmost != .success { activateApp(pid: window.pid) }
+        if claimed || frontmost != .success { activateApp(pid: window.pid) }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
             MainActor.assumeIsolated {
                 guard let self, let element = self.tracker.element(for: window.id) else { return }
@@ -35,6 +37,14 @@ final class WindowActions {
             }
         }
         verifyFrontmost(pid: window.pid)
+    }
+
+    @discardableResult
+    private func claimActivationIfSecureInput() -> Bool {
+        guard IsSecureEventInputEnabled() else { return false }
+        logger.notice("secure input active; activating Dockerd before switching")
+        AppActivation.bringSelfForward()
+        return true
     }
 
     private func verifyFrontmost(pid: pid_t) {
@@ -82,7 +92,8 @@ final class WindowActions {
         guard let app = NSRunningApplication(processIdentifier: pid) else { return }
         if app.isHidden { app.unhide() }
         defer { verifyFrontmost(pid: pid) }
-        if tracker.accessibilityEnabled {
+        let claimed = claimActivationIfSecureInput()
+        if !claimed, tracker.accessibilityEnabled {
             let frontmost = tracker.appElement(pid).set(kAXFrontmostAttribute, true)
             logger.notice("activate app pid=\(pid, privacy: .public) app=\(app.bundleIdentifier ?? "?", privacy: .public) frontmost=\(frontmost.rawValue, privacy: .public)")
             if frontmost == .success { return }
